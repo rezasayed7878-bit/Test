@@ -1,0 +1,55 @@
+name: Puzzle 140 Kangaroo CPU (6h)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  hunt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 365
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check CPU/RAM info and compile Kangaroo-256-bit (CPU)
+        run: |
+          nproc
+          free -h
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libssl-dev git build-essential
+          rm -rf Kangaroo-256-bit
+          git clone https://github.com/mikorist/Kangaroo-256-bit.git
+          python3 -c '
+          p = "Kangaroo-256-bit/Timer.cpp"
+          with open(p, "r", encoding="utf-8") as f:
+              s = f.read()
+          if "#include <cstdint>" not in s:
+              with open(p, "w", encoding="utf-8") as f:
+                  f.write("#include <cstdint>\n" + s)
+          '
+          make -j$(nproc) -C Kangaroo-256-bit cpu=1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run Kangaroo-256-bit CPU script
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python3 run_helper.py
+
+      - name: Upload found key and work artifacts if present
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: puzzle140-kangaroo-6h-results
+          path: |
+            Kangaroo-256-bit/KEYFOUNDKEYFOUND.txt
+            Kangaroo-256-bit/found_key.txt
+            Kangaroo-256-bit/FINAL_VICTORY.txt
+            Kangaroo-256-bit/kangaroo_work.dat
+          if-no-files-found: ignore
+          
