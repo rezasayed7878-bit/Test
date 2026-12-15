@@ -8,9 +8,9 @@ import uuid
 base_dir = os.path.dirname(os.path.abspath(__file__))
 os.chdir(os.path.join(base_dir, "Kangaroo-256-bit"))
 
-start_hex = "80000"
-end_hex = "fffff"
-target_pubkey = "033c4a45cbd643ff97d77f41ea37e843648d50fd894b864b0d52febc62f6454f7c"
+start_hex = "80000000000000000000000000000000000"
+end_hex = "fffffffffffffffffffffffffffffffffff"
+target_pubkey = "031f6a332d3c5c4f2de2378c012f429cd109ba07d69690c6c701b6bb87860d6640"
 
 # تعداد بیت‌های DP را کوچک‌تر کنید تا نقاط بیشتری ذخیره شوند و رم بیشتر پر شود
 # مقدار را با پایش مصرف رم در لاگ/سیستم تنظیم کنید تا پیش از ۶ ساعت پر نشود
