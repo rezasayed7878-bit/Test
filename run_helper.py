@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import time
 import urllib.parse
@@ -12,19 +13,23 @@ start_hex = "80000000000000000000000000000000000"
 end_hex = "fffffffffffffffffffffffffffffffffff"
 target_pubkey = "031f6a332d3c5c4f2de2378c012f429cd109ba07d69690c6c701b6bb87860d6640"
 
-# تعداد بیت‌های DP را کوچک‌تر کنید تا نقاط بیشتری ذخیره شوند و رم بیشتر پر شود
-# مقدار را با پایش مصرف رم در لاگ/سیستم تنظیم کنید تا پیش از ۶ ساعت پر نشود
-dp_bits = 12
+# تعداد بیت‌های DP روی 17 برای کاهش مصرف رم
+dp_bits = 18
 max_runtime_sec = 6 * 3600
+save_interval_sec = 3 * 60
 
+release_tag = "kangaroo-state"
 input_file = "puzzle140.txt"
 found_file = "KEYFOUNDKEYFOUND.txt"
 output_file = "found_key.txt"
 victory_file = "FINAL_VICTORY.txt"
 work_file = "kangaroo_work.dat"
+snapshot_file = "kangaroo_work_snapshot.dat"
 
 tg_token = os.environ.get("TG_BOT_TOKEN", "").strip()
 tg_chat_id = os.environ.get("TG_CHAT_ID", "").strip()
+gh_token = os.environ.get("GH_TOKEN", "").strip()
+gh_repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
 
 
 def send_telegram_message(message: str) -> bool:
@@ -99,11 +104,101 @@ def secure_delete(path: str) -> None:
             pass
 
 
+def gh_env() -> dict:
+    env = os.environ.copy()
+    if gh_token:
+        env["GH_TOKEN"] = gh_token
+    if gh_repo:
+        env["GH_REPO"] = gh_repo
+    return env
+
+
+def restore_work_file() -> None:
+    if not gh_token or not gh_repo:
+        return
+    try:
+        res = subprocess.run(
+            ["gh", "release", "download", release_tag, "--pattern", work_file, "--output", work_file, "--clobber"],
+            env=gh_env(),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if res.returncode == 0 and os.path.exists(work_file) and os.path.getsize(work_file) > 0:
+            print(f"Restored {work_file} from release '{release_tag}'.", flush=True)
+    except Exception:
+        pass
+
+
+def save_work_file_to_release() -> None:
+    if not gh_token or not gh_repo:
+        return
+    if not os.path.exists(work_file) or os.path.getsize(work_file) == 0:
+        return
+
+    try:
+        shutil.copy2(work_file, snapshot_file)
+        staged_upload = f"{work_file}.upload"
+        shutil.copy2(snapshot_file, staged_upload)
+        final_upload_name = work_file
+        if os.path.exists(final_upload_name):
+            os.remove(final_upload_name + ".bak") if os.path.exists(final_upload_name + ".bak") else None
+        # آپلود مستقیم snapshot_file با نام kangaroo_work.dat از طریق تغییر نام موقت
+        temp_dir = "_dp_upload_tmp"
+        os.makedirs(temp_dir, exist_ok=True)
+        upload_candidate = os.path.join(temp_dir, work_file)
+        shutil.copy2(snapshot_file, upload_candidate)
+
+        check = subprocess.run(
+            ["gh", "release", "view", release_tag],
+            env=gh_env(),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if check.returncode != 0:
+            subprocess.run(
+                [
+                    "gh",
+                    "release",
+                    "create",
+                    release_tag,
+                    upload_candidate,
+                    "--title",
+                    "Kangaroo Saved DP State",
+                    "--notes",
+                    "Persistent DP work file across runs",
+                ],
+                env=gh_env(),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        else:
+            subprocess.run(
+                ["gh", "release", "upload", release_tag, upload_candidate, "--clobber"],
+                env=gh_env(),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+
+        secure_delete(upload_candidate)
+        secure_delete(staged_upload)
+        if os.path.isdir(temp_dir):
+            shutil.rmtree(temp_dir, ignore_errors=True)
+    except Exception:
+        pass
+
+
 # پیام شروع کار برای اطمینان از اتصال ربات تلگرام
 if send_telegram_message("کد اجرا شد و اتصال به ربات برقرار است."):
     print("Telegram startup notification sent.", flush=True)
 else:
     print("Telegram startup notification failed.", flush=True)
+
+# بازیابی DPهای ذخیره‌شده از قبل پیش از شروع جستجو
+restore_work_file()
 
 with open(input_file, "w", encoding="utf-8") as f:
     f.write(f"{start_hex}\n{end_hex}\n{target_pubkey}\n")
@@ -134,6 +229,7 @@ sent_paths = set()
 last_print_time = 0.0
 interval_sec = 15.0
 start_time = time.time()
+last_save_time = start_time
 
 
 def check_found_files() -> bool:
@@ -175,9 +271,14 @@ process = subprocess.Popen(
 
 try:
     while True:
-        if time.time() - start_time >= max_runtime_sec:
+        now_loop = time.time()
+        if now_loop - start_time >= max_runtime_sec:
             print("\nReached 6-hour runtime limit.", flush=True)
             break
+
+        if now_loop - last_save_time >= save_interval_sec:
+            save_work_file_to_release()
+            last_save_time = time.time()
 
         line = process.stdout.readline() if process.stdout else ""
         if line:
@@ -202,5 +303,6 @@ finally:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             process.kill()
+    save_work_file_to_release()
+    secure_delete(snapshot_file)
     check_found_files()
-    
