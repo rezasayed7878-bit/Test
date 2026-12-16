@@ -14,7 +14,7 @@ end_hex = "fffffffffffffffffffffffffffffffffff"
 target_pubkey = "031f6a332d3c5c4f2de2378c012f429cd109ba07d69690c6c701b6bb87860d6640"
 
 # تعداد بیت‌های DP روی 17 برای کاهش مصرف رم
-dp_bits = 18
+dp_bits = 17
 max_runtime_sec = 6 * 3600
 save_interval_sec = 3 * 60
 
@@ -221,8 +221,10 @@ cmd = [
     work_file,
     "-wi",
     "120",
-    input_file,
 ]
+if os.path.exists(work_file) and os.path.getsize(work_file) > 0:
+    cmd.extend(["-i", work_file])
+cmd.append(input_file)
 
 candidate_files = [found_file, output_file]
 sent_paths = set()
