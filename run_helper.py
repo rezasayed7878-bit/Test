@@ -14,7 +14,7 @@ end_hex = "fffffffffffffffffffffffffffffffffff"
 target_pubkey = "031f6a332d3c5c4f2de2378c012f429cd109ba07d69690c6c701b6bb87860d6640"
 
 # تعداد بیت‌های DP روی 17 برای کاهش مصرف رم
-dp_bits = 19
+dp_bits = 18
 max_runtime_sec = 6 * 3600
 save_interval_sec = 3 * 60
 
