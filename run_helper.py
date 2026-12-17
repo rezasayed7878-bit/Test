@@ -14,9 +14,9 @@ end_hex = "fffffffffffffffffffffffffffffffffff"
 target_pubkey = "031f6a332d3c5c4f2de2378c012f429cd109ba07d69690c6c701b6bb87860d6640"
 
 # تعداد بیت‌های DP روی 17 برای کاهش مصرف رم
-dp_bits = 18
+dp_bits = 20
 max_runtime_sec = 6 * 3600
-save_interval_sec = 3 * 60
+save_interval_sec = 30 * 60
 
 release_tag = "kangaroo-state"
 input_file = "puzzle140.txt"
@@ -220,7 +220,7 @@ cmd = [
     "-w",
     work_file,
     "-wi",
-    "120",
+    "600",
 ]
 if os.path.exists(work_file) and os.path.getsize(work_file) > 0:
     cmd.extend(["-i", work_file])
