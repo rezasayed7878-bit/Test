@@ -16,7 +16,7 @@ target_pubkey = "031f6a332d3c5c4f2de2378c012f429cd109ba07d69690c6c701b6bb87860d6
 # تعداد بیت‌های DP روی 17 برای کاهش مصرف رم
 dp_bits = 20
 max_runtime_sec = 6 * 3600
-save_interval_sec = 30 * 60
+save_interval_sec = 25 * 60
 
 release_tag = "kangaroo-state"
 input_file = "puzzle140.txt"
