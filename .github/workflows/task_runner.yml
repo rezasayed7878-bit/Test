@@ -3,13 +3,17 @@ name: Puzzle 140 Kangaroo CPU (6h)
 on:
   workflow_dispatch:
 
+concurrency:
+  group: kangaroo-state
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 jobs:
   hunt:
     runs-on: ubuntu-latest
-    timeout-minutes: 365
+    timeout-minutes: 360
 
     steps:
       - name: Checkout repository
