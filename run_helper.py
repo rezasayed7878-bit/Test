@@ -10,9 +10,9 @@ import uuid
 base_dir = os.path.dirname(os.path.abspath(__file__))
 os.chdir(os.path.join(base_dir, "Kangaroo-256-bit"))
 
-start_hex = "800000000"
-end_hex = "fffffffff"
-target_pubkey = "02b3e772216695845fa9dda419fb5daca28154d8aa59ea302f05e916635e47b9f6"
+start_hex = "80000000000000000000000000000000000"
+end_hex = "fffffffffffffffffffffffffffffffffff"
+target_pubkey = "031f6a332d3c5c4f2de2378c012f429cd109ba07d69690c6c701b6bb87860d6640"
 
 # تعداد بیت‌های DP روی 21 برای پر شدن دیرتر
 dp_bits = 21
