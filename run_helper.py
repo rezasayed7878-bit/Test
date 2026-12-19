@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -9,14 +10,16 @@ import uuid
 base_dir = os.path.dirname(os.path.abspath(__file__))
 os.chdir(os.path.join(base_dir, "Kangaroo-256-bit"))
 
-start_hex = "80000000000000000000000000000000000"
-end_hex = "fffffffffffffffffffffffffffffffffff"
-target_pubkey = "031f6a332d3c5c4f2de2378c012f429cd109ba07d69690c6c701b6bb87860d6640"
+start_hex = "800000000"
+end_hex = "fffffffff"
+target_pubkey = "02b3e772216695845fa9dda419fb5daca28154d8aa59ea302f05e916635e47b9f6"
 
-# تعداد بیت‌های DP روی 17 برای کاهش مصرف رم
-dp_bits = 20
-max_runtime_sec = 6 * 3600
-save_interval_sec = 25 * 60
+# تعداد بیت‌های DP روی 21 برای پر شدن دیرتر
+dp_bits = 21
+max_runtime_sec = 5 * 3600 + 45 * 60  # حاشیه ایمنی قبل از محدودیت 6 ساعته برای اجرای finally
+save_interval_sec = 20 * 60
+work_write_interval_sec = 300  # هماهنگ با بازه ذخیره در Release
+max_release_asset_bytes = 2 * 1024 * 1024 * 1024 - 10 * 1024 * 1024  # حاشیه ایمنی زیر سقف 2GB گیت‌هاب
 
 release_tag = "kangaroo-state"
 input_file = "puzzle140.txt"
@@ -113,38 +116,106 @@ def gh_env() -> dict:
     return env
 
 
-def restore_work_file() -> None:
+def get_remote_asset_size() -> int:
     if not gh_token or not gh_repo:
-        return
+        return 0
     try:
         res = subprocess.run(
-            ["gh", "release", "download", release_tag, "--pattern", work_file, "--output", work_file, "--clobber"],
+            [
+                "gh",
+                "api",
+                f"repos/{gh_repo}/releases/tags/{release_tag}",
+                "--jq",
+                f'.assets[] | select(.name == "{work_file}") | .size',
+            ],
             env=gh_env(),
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=60,
         )
-        if res.returncode == 0 and os.path.exists(work_file) and os.path.getsize(work_file) > 0:
-            print(f"Restored {work_file} from release '{release_tag}'.", flush=True)
+        if res.returncode == 0 and res.stdout.strip().isdigit():
+            return int(res.stdout.strip())
+    except Exception as exc:
+        print(f"Warning: could not read remote asset size: {exc}", flush=True)
+    return 0
+
+
+def restore_work_file() -> None:
+    if not gh_token or not gh_repo:
+        return
+    temp_download = f"{work_file}.restore_tmp"
+    try:
+        secure_delete(temp_download)
+        res = subprocess.run(
+            ["gh", "release", "download", release_tag, "--pattern", work_file, "--output", temp_download, "--clobber"],
+            env=gh_env(),
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if res.returncode == 0 and os.path.exists(temp_download) and os.path.getsize(temp_download) > 0:
+            os.replace(temp_download, work_file)
+            shutil.copy2(work_file, snapshot_file)
+            print(f"Restored {work_file} ({os.path.getsize(work_file)} bytes) from release '{release_tag}'.", flush=True)
+        else:
+            err = (res.stderr or res.stdout or "").strip()
+            if err:
+                print(f"Restore skipped/failed: {err}", flush=True)
+    except Exception as exc:
+        print(f"Restore error: {exc}", flush=True)
+    finally:
+        secure_delete(temp_download)
+
+
+def is_file_stable(path: str, wait_sec: float = 1.0) -> bool:
+    if not os.path.exists(path):
+        return False
+    try:
+        s1 = os.path.getsize(path)
+        if s1 == 0:
+            return False
+        time.sleep(wait_sec)
+        s2 = os.path.getsize(path)
+        return s1 == s2 and s2 > 0
     except Exception:
-        pass
+        return False
 
 
 def save_work_file_to_release() -> None:
     if not gh_token or not gh_repo:
         return
-    if not os.path.exists(work_file) or os.path.getsize(work_file) == 0:
+    if not is_file_stable(work_file, wait_sec=1.0):
         return
 
+    temp_dir = "_dp_upload_tmp"
+    staged_upload = f"{work_file}.upload"
     try:
+        current_size = os.path.getsize(work_file)
+        if current_size >= max_release_asset_bytes:
+            print(
+                f"Skipped upload: {work_file} ({current_size} bytes) exceeds safe GitHub Release limit.",
+                flush=True,
+            )
+            return
+
+        reference_size = 0
+        if os.path.exists(snapshot_file) and os.path.getsize(snapshot_file) > 0:
+            reference_size = os.path.getsize(snapshot_file)
+        remote_size = get_remote_asset_size()
+        if remote_size > reference_size:
+            reference_size = remote_size
+
+        # جلوگیری از بازنویسی فایل سالم با فایل به‌شدت کوچک‌تر یا ناقص
+        if reference_size > 0 and current_size < reference_size * 0.5:
+            print(
+                f"Skipped upload: work_file ({current_size}) smaller than reference ({reference_size}).",
+                flush=True,
+            )
+            return
+
         shutil.copy2(work_file, snapshot_file)
-        staged_upload = f"{work_file}.upload"
         shutil.copy2(snapshot_file, staged_upload)
-        final_upload_name = work_file
-        if os.path.exists(final_upload_name):
-            os.remove(final_upload_name + ".bak") if os.path.exists(final_upload_name + ".bak") else None
-        # آپلود مستقیم snapshot_file با نام kangaroo_work.dat از طریق تغییر نام موقت
-        temp_dir = "_dp_upload_tmp"
+
         os.makedirs(temp_dir, exist_ok=True)
         upload_candidate = os.path.join(temp_dir, work_file)
         shutil.copy2(snapshot_file, upload_candidate)
@@ -157,7 +228,7 @@ def save_work_file_to_release() -> None:
             timeout=60,
         )
         if check.returncode != 0:
-            subprocess.run(
+            up = subprocess.run(
                 [
                     "gh",
                     "release",
@@ -172,23 +243,32 @@ def save_work_file_to_release() -> None:
                 env=gh_env(),
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=180,
             )
         else:
-            subprocess.run(
+            up = subprocess.run(
                 ["gh", "release", "upload", release_tag, upload_candidate, "--clobber"],
                 env=gh_env(),
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=180,
             )
 
-        secure_delete(upload_candidate)
-        secure_delete(staged_upload)
+        if up.returncode == 0:
+            print(f"Uploaded {work_file} ({current_size} bytes) to '{release_tag}'.", flush=True)
+        else:
+            err = (up.stderr or up.stdout or "").strip()
+            print(f"Upload failed (rc={up.returncode}): {err}", flush=True)
+    except Exception as exc:
+        print(f"Upload error: {exc}", flush=True)
+    finally:
         if os.path.isdir(temp_dir):
             shutil.rmtree(temp_dir, ignore_errors=True)
-    except Exception:
-        pass
+        if os.path.exists(staged_upload):
+            try:
+                os.remove(staged_upload)
+            except Exception:
+                pass
 
 
 # پیام شروع کار برای اطمینان از اتصال ربات تلگرام
@@ -220,7 +300,7 @@ cmd = [
     "-w",
     work_file,
     "-wi",
-    "600",
+    str(work_write_interval_sec),
 ]
 if os.path.exists(work_file) and os.path.getsize(work_file) > 0:
     cmd.extend(["-i", work_file])
@@ -232,6 +312,7 @@ last_print_time = 0.0
 interval_sec = 15.0
 start_time = time.time()
 last_save_time = start_time
+print_lock = threading.Lock()
 
 
 def check_found_files() -> bool:
@@ -271,30 +352,44 @@ process = subprocess.Popen(
     bufsize=1,
 )
 
+
+def reader_thread_func(proc: subprocess.Popen) -> None:
+    global last_print_time
+    if not proc.stdout:
+        return
+    try:
+        for line in proc.stdout:
+            clean_line = line.strip()
+            now = time.time()
+            with print_lock:
+                if clean_line and (now - last_print_time >= interval_sec):
+                    print(clean_line, flush=True)
+                    last_print_time = now
+    except Exception:
+        pass
+
+
+reader = threading.Thread(target=reader_thread_func, args=(process,), daemon=True)
+reader.start()
+
 try:
     while True:
         now_loop = time.time()
         if now_loop - start_time >= max_runtime_sec:
-            print("\nReached 6-hour runtime limit.", flush=True)
+            print("\nReached safe runtime limit before timeout.", flush=True)
             break
 
         if now_loop - last_save_time >= save_interval_sec:
             save_work_file_to_release()
             last_save_time = time.time()
 
-        line = process.stdout.readline() if process.stdout else ""
-        if line:
-            clean_line = line.strip()
-            now = time.time()
-            if clean_line and (now - last_print_time >= interval_sec):
-                print(clean_line, flush=True)
-                last_print_time = now
-
         if check_found_files():
             break
 
-        if process.poll() is not None and not line:
+        if process.poll() is not None and not reader.is_alive():
             break
+
+        time.sleep(2)
 
 except KeyboardInterrupt:
     print("\nStopped.", flush=True)
@@ -302,9 +397,12 @@ finally:
     if process.poll() is None:
         process.terminate()
         try:
-            process.wait(timeout=5)
+            process.wait(timeout=15)
         except subprocess.TimeoutExpired:
             process.kill()
+            process.wait(timeout=5)
+    reader.join(timeout=3)
+    time.sleep(2)
     save_work_file_to_release()
-    secure_delete(snapshot_file)
     check_found_files()
+    
