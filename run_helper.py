@@ -6,7 +6,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-base_dir = os.path.dirname(os.path.abspath(file))
+base_dir = os.path.dirname(os.path.abspath(__file__))
 os.chdir(os.path.join(base_dir, "Kangaroo-256-bit"))
 
 start_hex = "80000000000000000000000000000000000"
