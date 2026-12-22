@@ -19,7 +19,7 @@ start_hex = "10000"
 end_hex = "1ffff"
 target_pubkey = "033f688bae8321b8e02b7e6c0a55c2515fb25ab97d85fda842449f7bfa04e128c3"
 
-dp_bits = 21
+dp_bits = 2
 max_runtime_sec = 6 * 3600
 save_interval_sec = 3 * 60
 
