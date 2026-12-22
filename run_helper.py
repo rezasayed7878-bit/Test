@@ -1,3 +1,5 @@
+import glob
+import hashlib
 import os
 import shutil
 import subprocess
@@ -13,9 +15,9 @@ if not os.path.isdir(repo_dir):
     repo_dir = base_dir
 os.chdir(repo_dir)
 
-start_hex = "10000"
-end_hex = "1ffff"
-target_pubkey = "033f688bae8321b8e02b7e6c0a55c2515fb25ab97d85fda842449f7bfa04e128c3"
+start_hex = "80000000000000000000000000000000000"
+end_hex = "fffffffffffffffffffffffffffffffffff"
+target_pubkey = "031f6a332d3c5c4f2de2378c012f429cd109ba07d69690c6c701b6bb87860d6640"
 
 dp_bits = 21
 max_runtime_sec = 6 * 3600
@@ -23,8 +25,7 @@ save_interval_sec = 3 * 60
 
 release_tag = "kangaroo-state"
 input_file = "puzzle140.txt"
-found_file = "KEYFOUNDKEYFOUND.txt"
-output_file = "found_key.txt"
+output_prefix = "kangaroo_out"
 victory_file = "FINAL_VICTORY.txt"
 work_file = "kangaroo_work.dat"
 snapshot_file = "kangaroo_work_snapshot.dat"
@@ -38,7 +39,6 @@ SECP256K1_P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
 
 
 def normalize_pubkeys(pubkey_hex: str) -> list[str]:
-    """هم فرمت فشرده (02/03) و هم غیرفشرده (04) را برمی‌گرداند."""
     clean = pubkey_hex.strip().lower().removeprefix("0x")
     variants: list[str] = []
 
@@ -55,8 +55,7 @@ def normalize_pubkeys(pubkey_hex: str) -> list[str]:
         y = pow(y_sq, (SECP256K1_P + 1) // 4, SECP256K1_P)
         if (y % 2 == 1) != need_odd:
             y = SECP256K1_P - y
-        uncompressed = f"04{x:064x}{y:064x}"
-        add(uncompressed)
+        add(f"04{x:064x}{y:064x}")
     elif len(clean) == 130 and clean[:2] == "04":
         x_hex = clean[2:66]
         y = int(clean[66:], 16)
@@ -230,6 +229,30 @@ def find_binary() -> str:
     raise FileNotFoundError("Kangaroo binary not found after build.")
 
 
+def discover_output_files() -> list[str]:
+    patterns = [
+        f"{output_prefix}*",
+        "KEYFOUND*.txt",
+        "found*.txt",
+    ]
+    ignored = {input_file, work_file, snapshot_file, victory_file}
+    found_paths: list[str] = []
+    seen = set()
+
+    for pat in patterns:
+        for path in sorted(glob.glob(pat)):
+            if not os.path.isfile(path):
+                continue
+            if os.path.basename(path) in ignored:
+                continue
+            if path.endswith((".dat", ".work", ".tmp", ".bak")):
+                continue
+            if path not in seen:
+                seen.add(path)
+                found_paths.append(path)
+    return found_paths
+
+
 if send_telegram_message("کد اجرا شد و اتصال به ربات برقرار است."):
     print("Telegram startup notification sent.", flush=True)
 else:
@@ -243,7 +266,7 @@ with open(input_file, "w", encoding="utf-8") as f:
     for pk in pubkey_variants:
         f.write(f"{pk}\n")
 
-for old_file in [found_file, output_file]:
+for old_file in discover_output_files():
     secure_delete(old_file)
 
 threads = os.cpu_count() or 2
@@ -253,7 +276,7 @@ cmd = [
     binary_name,
     "-t", str(threads),
     "-d", str(dp_bits),
-    "-o", output_file,
+    "-o", output_prefix,
     "-ws",
     "-w", work_file,
     "-wi", "120",
@@ -262,8 +285,7 @@ if os.path.exists(work_file) and os.path.getsize(work_file) > 0:
     cmd.extend(["-i", work_file])
 cmd.append(input_file)
 
-candidate_files = [found_file, output_file]
-sent_paths = set()
+sent_digests = set()
 stdout_hit_reported = False
 last_print_time = 0.0
 interval_sec = 15.0
@@ -273,30 +295,36 @@ last_save_time = start_time
 
 def check_found_files() -> bool:
     found_any = False
-    for path in candidate_files:
-        if path in sent_paths:
+    for path in discover_output_files():
+        if os.path.getsize(path) == 0:
             continue
-        if os.path.exists(path) and os.path.getsize(path) > 0:
-            try:
-                with open(path, "r", encoding="utf-8", errors="replace") as f:
-                    content = f.read().strip()
-            except Exception:
-                content = ""
+        try:
+            with open(path, "rb") as f:
+                raw = f.read()
+        except Exception:
+            continue
 
-            if content:
-                sent_paths.add(path)
-                found_any = True
-                print("\nپیدا شد", flush=True)
+        content = raw.decode("utf-8", errors="replace").strip()
+        if not content:
+            continue
 
-                with open(victory_file, "a", encoding="utf-8") as vf:
-                    vf.write(f"\n--- {time.ctime()} [{path}] ---\n{content}\n")
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest in sent_digests:
+            continue
 
-                doc_ok = send_telegram_document(path, caption="پیدا شد")
-                if not doc_ok:
-                    send_telegram_message(f"پیدا شد\n{content}")
+        sent_digests.add(digest)
+        found_any = True
+        print(f"\nپیدا شد ({path})", flush=True)
 
-                secure_delete(path)
-                secure_delete(victory_file)
+        with open(victory_file, "a", encoding="utf-8") as vf:
+            vf.write(f"\n--- {time.ctime()} [{path}] ---\n{content}\n")
+
+        doc_ok = send_telegram_document(path, caption=f"پیدا شد ({path})")
+        if not doc_ok:
+            send_telegram_message(f"پیدا شد ({path})\n{content}")
+
+        secure_delete(path)
+        secure_delete(victory_file)
     return found_any
 
 
