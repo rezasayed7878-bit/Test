@@ -15,11 +15,11 @@ if not os.path.isdir(repo_dir):
     repo_dir = base_dir
 os.chdir(repo_dir)
 
-start_hex = "10000"
-end_hex = "1ffff"
-target_pubkey = "033f688bae8321b8e02b7e6c0a55c2515fb25ab97d85fda842449f7bfa04e128c3"
+start_hex = "80000000000000000000000000000000000"
+end_hex = "fffffffffffffffffffffffffffffffffff"
+target_pubkey = "031f6a332d3c5c4f2de2378c012f429cd109ba07d69690c6c701b6bb87860d6640"
 
-dp_bits = 2
+dp_bits = 22
 max_runtime_sec = 6 * 3600
 save_interval_sec = 3 * 60
 
