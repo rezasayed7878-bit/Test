@@ -7,12 +7,14 @@ import urllib.request
 import uuid
 
 base_dir = os.path.dirname(os.path.abspath(__file__))
-os.chdir(os.path.join(base_dir, "Kangaroo-256-bit"))
+repo_dir = os.path.join(base_dir, "Kangaroo-256")
+if not os.path.isdir(repo_dir):
+    repo_dir = base_dir
+os.chdir(repo_dir)
 
-start_hex = "80000000000000000000000000000000000"
-end_hex = "fffffffffffffffffffffffffffffffffff"
-target_pubkey = "031f6a332d3c5c4f2de2378c012f429cd109ba07d69690c6c701b6bb87860d6640"
-
+start_hex = "10000"
+end_hex = "1ffff"
+target_pubkey = "033f688bae8321b8e02b7e6c0a55c2515fb25ab97d85fda842449f7bfa04e128c3"
 
 dp_bits = 21
 max_runtime_sec = 6 * 3600
@@ -59,16 +61,11 @@ def send_telegram_document(file_path: str, caption: str = "پیدا شد") -> bo
         file_bytes = f.read()
 
     body = bytearray()
-
-    body.extend(f"--{boundary}\r\n".encode("utf-8"))
-    body.extend(b'Content-Disposition: form-data; name="chat_id"\r\n\r\n')
-    body.extend(tg_chat_id.encode("utf-8"))
-    body.extend(b"\r\n")
-
-    body.extend(f"--{boundary}\r\n".encode("utf-8"))
-    body.extend(b'Content-Disposition: form-data; name="caption"\r\n\r\n')
-    body.extend(caption.encode("utf-8"))
-    body.extend(b"\r\n")
+    for field, val in [("chat_id", tg_chat_id), ("caption", caption)]:
+        body.extend(f"--{boundary}\r\n".encode("utf-8"))
+        body.extend(f'Content-Disposition: form-data; name="{field}"\r\n\r\n'.encode("utf-8"))
+        body.extend(val.encode("utf-8"))
+        body.extend(b"\r\n")
 
     body.extend(f"--{boundary}\r\n".encode("utf-8"))
     body.extend(
@@ -77,14 +74,12 @@ def send_telegram_document(file_path: str, caption: str = "پیدا شد") -> bo
     body.extend(b"Content-Type: application/octet-stream\r\n\r\n")
     body.extend(file_bytes)
     body.extend(b"\r\n")
-
     body.extend(f"--{boundary}--\r\n".encode("utf-8"))
 
     headers = {
         "Content-Type": f"multipart/form-data; boundary={boundary}",
         "Content-Length": str(len(body)),
     }
-
     try:
         req = urllib.request.Request(url, data=bytes(body), headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -129,21 +124,16 @@ def restore_work_file() -> None:
     except Exception:
         pass
 
+
 def save_work_file_to_release() -> None:
     if not gh_token or not gh_repo:
         return
     if not os.path.exists(work_file) or os.path.getsize(work_file) == 0:
         return
 
+    temp_dir = "_dp_upload_tmp"
     try:
         shutil.copy2(work_file, snapshot_file)
-        staged_upload = f"{work_file}.upload"
-        shutil.copy2(snapshot_file, staged_upload)
-        final_upload_name = work_file
-        if os.path.exists(final_upload_name):
-            os.remove(final_upload_name + ".bak") if os.path.exists(final_upload_name + ".bak") else None
-        # آپلود مستقیم snapshot_file با نام kangaroo_work.dat از طریق تغییر نام موقت
-        temp_dir = "_dp_upload_tmp"
         os.makedirs(temp_dir, exist_ok=True)
         upload_candidate = os.path.join(temp_dir, work_file)
         shutil.copy2(snapshot_file, upload_candidate)
@@ -158,15 +148,9 @@ def save_work_file_to_release() -> None:
         if check.returncode != 0:
             subprocess.run(
                 [
-                    "gh",
-                    "release",
-                    "create",
-                    release_tag,
-                    upload_candidate,
-                    "--title",
-                    "Kangaroo Saved DP State",
-                    "--notes",
-                    "Persistent DP work file across runs",
+                    "gh", "release", "create", release_tag, upload_candidate,
+                    "--title", "Kangaroo Saved DP State",
+                    "--notes", "Persistent DP work file across runs",
                 ],
                 env=gh_env(),
                 capture_output=True,
@@ -181,22 +165,25 @@ def save_work_file_to_release() -> None:
                 text=True,
                 timeout=120,
             )
-
-        secure_delete(upload_candidate)
-        secure_delete(staged_upload)
-        if os.path.isdir(temp_dir):
-            shutil.rmtree(temp_dir, ignore_errors=True)
     except Exception:
         pass
+    finally:
+        if os.path.isdir(temp_dir):
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-# پیام شروع کار برای اطمینان از اتصال ربات تلگرام
+def find_binary() -> str:
+    for candidate in ["./kangaroo", "./Kangaroo", "./kangaroo-256"]:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    raise FileNotFoundError("Kangaroo binary not found after build.")
+
+
 if send_telegram_message("کد اجرا شد و اتصال به ربات برقرار است."):
     print("Telegram startup notification sent.", flush=True)
 else:
     print("Telegram startup notification failed.", flush=True)
 
-# بازیابی DPهای ذخیره‌شده از قبل پیش از شروع جستجو
 restore_work_file()
 
 with open(input_file, "w", encoding="utf-8") as f:
@@ -206,20 +193,16 @@ for old_file in [found_file, output_file]:
     secure_delete(old_file)
 
 threads = os.cpu_count() or 2
-binary_name = "./kangaroo-256" if os.path.exists("./kangaroo-256") else "./kangaroo"
+binary_name = find_binary()
 
 cmd = [
     binary_name,
-    "-t",
-    str(threads),
-    "-d",
-    str(dp_bits),
-    "-o",
-    output_file,
-    "-w",
-    work_file,
-    "-wi",
-    "120",
+    "-t", str(threads),
+    "-d", str(dp_bits),
+    "-o", output_file,
+    "-ws",
+    "-w", work_file,
+    "-wi", "120",
 ]
 if os.path.exists(work_file) and os.path.getsize(work_file) > 0:
     cmd.extend(["-i", work_file])
@@ -260,6 +243,7 @@ def check_found_files() -> bool:
                 secure_delete(path)
                 secure_delete(victory_file)
     return found_any
+
 
 process = subprocess.Popen(
     cmd,
