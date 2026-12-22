@@ -2,6 +2,7 @@ import os
 import shutil
 import subprocess
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -33,9 +34,41 @@ tg_chat_id = os.environ.get("TG_CHAT_ID", "").strip()
 gh_token = os.environ.get("GH_TOKEN", "").strip()
 gh_repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
 
+SECP256K1_P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
+
+
+def normalize_pubkeys(pubkey_hex: str) -> list[str]:
+    """هم فرمت فشرده (02/03) و هم غیرفشرده (04) را برمی‌گرداند."""
+    clean = pubkey_hex.strip().lower().removeprefix("0x")
+    variants: list[str] = []
+
+    def add(val: str) -> None:
+        if val not in variants:
+            variants.append(val)
+
+    add(clean)
+
+    if len(clean) == 66 and clean[:2] in ("02", "03"):
+        x = int(clean[2:], 16)
+        need_odd = clean[:2] == "03"
+        y_sq = (pow(x, 3, SECP256K1_P) + 7) % SECP256K1_P
+        y = pow(y_sq, (SECP256K1_P + 1) // 4, SECP256K1_P)
+        if (y % 2 == 1) != need_odd:
+            y = SECP256K1_P - y
+        uncompressed = f"04{x:064x}{y:064x}"
+        add(uncompressed)
+    elif len(clean) == 130 and clean[:2] == "04":
+        x_hex = clean[2:66]
+        y = int(clean[66:], 16)
+        prefix = "03" if (y % 2 == 1) else "02"
+        add(f"{prefix}{x_hex}")
+
+    return variants
+
 
 def send_telegram_message(message: str) -> bool:
     if not tg_token or not tg_chat_id:
+        print("TG error: TG_BOT_TOKEN or TG_CHAT_ID is empty.", flush=True)
         return False
     url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
     payload = urllib.parse.urlencode({
@@ -45,8 +78,17 @@ def send_telegram_message(message: str) -> bool:
     try:
         req = urllib.request.Request(url, data=payload, method="POST")
         with urllib.request.urlopen(req, timeout=15) as resp:
-            return resp.status == 200
-    except Exception:
+            body = resp.read().decode("utf-8", errors="replace")
+            if resp.status == 200 and '"ok":true' in body.replace(" ", ""):
+                return True
+            print(f"TG response error ({resp.status}): {body}", flush=True)
+            return False
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        print(f"TG HTTP error {e.code}: {err_body}", flush=True)
+        return False
+    except Exception as e:
+        print(f"TG error: {e}", flush=True)
         return False
 
 
@@ -83,8 +125,17 @@ def send_telegram_document(file_path: str, caption: str = "پیدا شد") -> bo
     try:
         req = urllib.request.Request(url, data=bytes(body), headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=30) as resp:
-            return resp.status == 200
-    except Exception:
+            res_text = resp.read().decode("utf-8", errors="replace")
+            if resp.status == 200 and '"ok":true' in res_text.replace(" ", ""):
+                return True
+            print(f"TG doc response error ({resp.status}): {res_text}", flush=True)
+            return False
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        print(f"TG doc HTTP error {e.code}: {err_body}", flush=True)
+        return False
+    except Exception as e:
+        print(f"TG doc error: {e}", flush=True)
         return False
 
 
@@ -186,8 +237,11 @@ else:
 
 restore_work_file()
 
+pubkey_variants = normalize_pubkeys(target_pubkey)
 with open(input_file, "w", encoding="utf-8") as f:
-    f.write(f"{start_hex}\n{end_hex}\n{target_pubkey}\n")
+    f.write(f"{start_hex}\n{end_hex}\n")
+    for pk in pubkey_variants:
+        f.write(f"{pk}\n")
 
 for old_file in [found_file, output_file]:
     secure_delete(old_file)
@@ -210,6 +264,7 @@ cmd.append(input_file)
 
 candidate_files = [found_file, output_file]
 sent_paths = set()
+stdout_hit_reported = False
 last_print_time = 0.0
 interval_sec = 15.0
 start_time = time.time()
@@ -267,6 +322,9 @@ try:
         line = process.stdout.readline() if process.stdout else ""
         if line:
             clean_line = line.strip()
+            if (not stdout_hit_reported) and any(k in clean_line for k in ("Priv:", "KEYFOUND", "[1S]")):
+                stdout_hit_reported = True
+                send_telegram_message(f"پیدا شد (stdout)\n{clean_line}")
             now = time.time()
             if clean_line and (now - last_print_time >= interval_sec):
                 print(clean_line, flush=True)
