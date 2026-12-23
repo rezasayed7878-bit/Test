@@ -15,7 +15,7 @@ if not os.path.isdir(repo_dir):
     repo_dir = base_dir
 os.chdir(repo_dir)
 
-start_hex = "f0000000000000000000000000000000000"
+start_hex = "80000000000000000000000000000000000"
 end_hex = "fffffffffffffffffffffffffffffffffff"
 target_pubkey = "031f6a332d3c5c4f2de2378c012f429cd109ba07d69690c6c701b6bb87860d6640"
 
